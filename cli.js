@@ -403,17 +403,18 @@ async function remoteSetup(ra, perms) {
    store кеширует реестр в памяти, поэтому прямая запись в servers.json мимо живой
    панели была бы ею не видна и затёрлась бы при её следующем сохранении. Если панель
    не запущена — поднимаем её фоном, чтобы писатель всегда был один. */
-function apiCall(method, pathname, body) {
+function apiCall(method, pathname, body, { timeout = 120000 } = {}) {
   return new Promise((resolve, reject) => {
     const http = require('http');
     const data = body == null ? null : Buffer.from(JSON.stringify(body), 'utf8');
     const req = http.request({
-      host: '127.0.0.1', port: PORT, path: pathname, method: method, timeout: 120000,
+      host: '127.0.0.1', port: PORT, path: pathname, method: method, timeout,
       headers: Object.assign({ 'x-cg-local': '1' }, data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}),
     }, (res) => {
       let d = '';
       res.setEncoding('utf8');
       res.on('data', (c) => { d += c; });
+      res.on('error', () => reject(new Error('связь прервалась до получения полного ответа панели')));
       res.on('end', () => {
         let parsed = {};
         try { parsed = d ? JSON.parse(d) : {}; } catch (e) { /* не JSON */ }
@@ -469,7 +470,7 @@ const TYPE_INFO = [
   ['bungeecord', 'BungeeCord — прокси (классический)'],
 ];
 function fmtStatus(s) {
-  const map = { running: 'работает', stopped: 'остановлен', downloading: 'скачивается', error: 'ошибка', 'no-jar': 'нет ядра', orphaned: 'потерян' };
+  const map = { running: 'работает', stopped: 'остановлен', downloading: 'скачивается', moving: 'переносится', error: 'ошибка', 'no-jar': 'нет ядра', orphaned: 'потерян' };
   return map[s] || s || '—';
 }
 function findServer(list, key) {
@@ -525,6 +526,10 @@ async function cmdServer(args) {
   if (sub === 'list' || sub === 'ls') { await ensurePanel(); return printServers(); }
 
   if (sub === 'create' || sub === 'new' || sub === 'add') {
+    let directory = flags.directory;
+    if (directory !== undefined && (typeof directory !== 'string' || !directory.trim())) {
+      die('После --directory укажите абсолютный путь к существующей папке.');
+    }
     await ensurePanel();
     const existing = await serverList();
     const interactive = !flags.name; // без --name идём мастером
@@ -592,6 +597,12 @@ async function cmdServer(args) {
       memoryMb = parseInt(String(raw).trim(), 10) || 2048;
     }
 
+    if (directory === undefined && interactive && process.stdin.isTTY) {
+      const raw = await askLine('  Родительская папка (абсолютный путь) [по умолчанию]: ', '');
+      if (raw == null) abortNoInput();
+      directory = raw || undefined;
+    }
+
     // EULA (прокси-ядра её не требуют)
     const isProxy = type === 'velocity' || type === 'bungeecord';
     let eula = !!(flags.yes || flags.eula || flags.y);
@@ -607,10 +618,11 @@ async function cmdServer(args) {
     let created;
     try {
       created = await apiCall('POST', '/api/servers', {
-        name: name, type: type, version: version, port: port, memoryMb: memoryMb, eulaAccepted: !isProxy ? true : undefined,
+        name: name, type: type, version: version, port: port, memoryMb: memoryMb, directory, eulaAccepted: !isProxy ? true : undefined,
       });
     } catch (e) { die('Не удалось создать: ' + e.message); }
     out('  ✓ Сервер создан (ID ' + created.id + ').');
+    if (created.path) out('  Папка: ' + created.path);
 
     if (flags['no-wait']) { out('Скачивание ядра идёт фоном: controlgui server list'); return; }
     const r = await waitDownload(created.id);
@@ -653,6 +665,24 @@ async function cmdServer(args) {
     return;
   }
 
+  if (sub === 'move') {
+    const [, key, directory] = rest;
+    if (!key || !directory || rest.length !== 3) {
+      die('Использование: controlgui server move <id> "<абсолютный путь к папке>"');
+    }
+    await ensurePanel();
+    const s = findServer(await serverList(), key);
+    if (!s) die('Сервер не найден: ' + key + '. Список: controlgui server list');
+    out('Переношу сервер «' + s.name + '»… На другом диске копирование может занять время.');
+    // Панель отвечает после завершения копирования. При разрыве связи запрос
+    // не повторяем: перенос может продолжаться на стороне панели.
+    const moved = await apiCall('POST', '/api/servers/' + encodeURIComponent(s.id) + '/move', { directory }, { timeout: 0 });
+    out('Сервер «' + s.name + '» перенесён.');
+    if (moved.path) out('Папка: ' + moved.path);
+    if (moved.moveWarning) out('Предупреждение: ' + moved.moveWarning);
+    return;
+  }
+
   if (sub === 'rm' || sub === 'remove' || sub === 'delete') {
     await ensurePanel();
     const s = findServer(await serverList(), rest[1]);
@@ -678,10 +708,11 @@ async function cmdServer(args) {
     out('Порт:      ' + full.port);
     out('Память:    ' + (full.memoryMb || '—') + ' МБ');
     out('Состояние: ' + fmtStatus(full.status));
+    if (full.path) out('Папка:     ' + full.path);
     return;
   }
 
-  die('Доступно: server list | create | info <id> | start|stop|restart|kill <id> | cmd <id> "<команда>" | redownload <id> | rm <id>');
+  die('Доступно: server list | create [--directory "<папка>"] | info <id> | start|stop|restart|kill <id> | cmd <id> "<команда>" | redownload <id> | move <id> "<папка>" | rm <id>');
 }
 
 // ---------- systemd ----------
@@ -791,11 +822,13 @@ function help() {
   out('');
   out('  Серверы Minecraft прямо из терминала (без веб-панели):');
   out('  controlgui server create         создать сервер — мастер по шагам ★');
+  out('    --directory "<папка>"          создать подпапку сервера в выбранном месте');
   out('  controlgui server list           список серверов и их состояние');
   out('  controlgui server start|stop <id> запустить / остановить сервер');
   out('  controlgui server restart|kill <id> перезапустить / убить процесс');
   out('  controlgui server cmd <id> "..."  отправить команду в консоль сервера');
   out('  controlgui server info|rm <id>    подробности / удалить сервер');
+  out('  controlgui server move <id> "<папка>"   перенести остановленный сервер');
   out('');
   out('  controlgui remote setup          мастер удалённого доступа (по шагам) ★');
   out('  controlgui remote show           состояние удалённого доступа');

@@ -16,6 +16,7 @@
     stopping: 'Останавливается...',
     downloading: 'Установка...',
     restoring: 'Восстанавливается...',
+    moving: 'Переносится…',
     error: 'Ошибка',
     'no-jar': 'Ядро не установлено',
     orphaned: 'Работает вне панели',
@@ -194,6 +195,9 @@
     backupCreatingByServer: Object.create(null),
     backupRenderedServerId: null,
     backupRenderedSignature: null,
+    createDirectory: '',
+    directoryPicker: null,
+    movePending: new Set(),
     consoleScrollAnimation: null,
     statisticsSeq: 0,
     statisticsBusy: false,
@@ -219,6 +223,10 @@
 
   function isRestoring(server) {
     return !!(server && server.status === 'restoring');
+  }
+
+  function isMoving(server) {
+    return !!(server && (server.moving || server.status === 'moving' || state.movePending.has(server.id)));
   }
 
   const TAB_PERMISSIONS = {
@@ -263,6 +271,8 @@
     $('#btn-goto-create').classList.toggle('hidden', !canCreate);
     const createMenu = $('[data-menu="create"]');
     if (createMenu) createMenu.classList.toggle('hidden', !canCreate);
+    updateCreateDirectoryField();
+    updateMoveDirectoryField(state.current);
     // вкладки сервера (по любому из соответствующих прав)
     $$('#screen-server .mc-tab').forEach((btn) => {
       const tab = btn.dataset.tab;
@@ -1730,6 +1740,7 @@
   }
 
   function showScreen(name) {
+    if (name !== state.screen) closeDirectoryPicker(true);
     if (state.screen === 'server' && name !== 'server') resetServerScopedViews();
     if (name !== 'list') closeServerContextMenu();
     state.screen = name;
@@ -1846,6 +1857,7 @@
       state.platform = st.platform || '';
       state.javaVersion = (st.java && st.java.version) || null;
       state.rootPath = st.root || '';
+      state.canChooseDirectory = st.canChooseDirectory;
       if (st.cores) state.cores = st.cores;          // os.cpus() с бэкенда (надёжно и на Linux)
       if (st.totalMemMb) {
         state.totalMemMb = st.totalMemMb;            // реальный объём ОЗУ для подсказок
@@ -1863,6 +1875,7 @@
         alert.classList.remove('hidden');
         alert.innerHTML = 'Java не найдена! Серверы не запустятся. Скачайте её кнопкой при создании сервера или вручную с <a href="https://adoptium.net" target="_blank" rel="noopener">adoptium.net</a>.';
       }
+      updateCreateDirectoryField();
       updateJavaInstallUI();
     } catch (e) {
       showToast(e.message);
@@ -1881,7 +1894,7 @@
 
   function statusDotClass(status) {
     if (status === 'running') return ' on';
-    if (status === 'starting' || status === 'stopping' || status === 'restoring' || status === 'orphaned') return ' warn';
+    if (['starting', 'stopping', 'restoring', 'moving', 'orphaned'].includes(status)) return ' warn';
     if (status === 'error' || status === 'no-jar') return ' err';
     if (status === 'downloading') return ' dl';
     return '';
@@ -2015,6 +2028,257 @@
     return nativePathJoin(state.rootPath, ['servers', srv.id]);
   }
 
+  // ---------- выбор папки и перенос ----------
+
+  function localDirectoryAccess(server) {
+    if (!state.me || !state.me.admin || state.remoteSession || EMBED) return false;
+    const allowed = server && typeof server.canChooseDirectory === 'boolean'
+      ? server.canChooseDirectory : state.canChooseDirectory;
+    return typeof allowed === 'boolean' ? allowed : /^(?:localhost\.?|\[::1\]|127(?:\.\d{1,3}){3})$/i.test(location.hostname);
+  }
+
+  function creatingFromImport() {
+    const type = $('#core-select').value;
+    return isImportOn() && type !== 'custom' && !PROXY_TYPES.includes(type);
+  }
+
+  function updateCreateDirectoryField() {
+    const field = $('#create-directory-path');
+    if (field.value !== state.createDirectory) field.value = state.createDirectory;
+    field.title = state.createDirectory;
+    $('#create-directory-field').classList.toggle('hidden', !localDirectoryAccess() || !can('server.create', null) || creatingFromImport());
+    $('#create-directory-reset').classList.toggle('hidden', !state.createDirectory);
+    $('#create-directory-reset').disabled = !!state.createSaving;
+    $('#create-directory-browse').disabled = !!state.createSaving;
+  }
+
+  function moveBlockedReason(server) {
+    if (isMoving(server)) return 'Идёт перенос файлов сервера.';
+    if (isRestoring(server) || server.status === 'downloading' || backupActive(server.id, server)) {
+      return 'Дождитесь окончания установки ядра или работы с бэкапом.';
+    }
+    if (!['stopped', 'no-jar', 'error'].includes(server.status)) return 'Сначала остановите сервер.';
+    return '';
+  }
+
+  function updateMoveDirectoryField(server) {
+    const visible = !!(server && localDirectoryAccess(server));
+    $('#move-directory-field').classList.toggle('hidden', !visible);
+    if (!visible) return;
+    const reason = moveBlockedReason(server);
+    $('#move-directory-browse').disabled = !!reason;
+    const hint = reason || 'Переместить файлы на другой диск или в другую папку.';
+    if ($('#move-directory-hint').textContent !== hint) $('#move-directory-hint').textContent = hint;
+  }
+
+  function closeDirectoryPicker(force) {
+    const picker = state.directoryPicker;
+    if (!picker || (picker.submitting && !force)) return;
+    state.directoryPicker = null;
+    $('#directory-picker').classList.add('hidden');
+    if (!force && picker.returnFocus && !picker.returnFocus.disabled) picker.returnFocus.focus();
+  }
+
+  function openDirectoryPicker(server, trigger) {
+    if (!localDirectoryAccess(server) || state.directoryPicker) return;
+    if (server && (!isCurrentServerView(server.id, 'info') || moveBlockedReason(server))) return;
+    if (!server && (state.createSaving || state.screen !== 'create' || creatingFromImport())) return;
+    const picker = { serverId: server ? server.id : null, source: server ? serverBasePath(server) : '',
+      returnFocus: trigger, sequence: 0, path: null, parent: null, atPlaces: false, loading: false, submitting: false };
+    state.directoryPicker = picker;
+    $('#directory-title').textContent = server ? 'Перенос сервера' : 'Папка нового сервера';
+    $('#directory-explanation').textContent = server
+      ? 'Выберите папку для сервера «' + server.name + '». В ней появится подпапка ' + server.id + '. Для переноса нужно место для полной копии.'
+      : 'Выберите существующую папку на этом компьютере. Панель создаст в ней отдельную подпапку для файлов сервера.';
+    $('#directory-pick-label').textContent = server ? 'Перенести сервер' : 'Выбрать папку';
+    $('#directory-path').value = server ? '' : state.createDirectory;
+    $('#directory-picker').classList.remove('hidden');
+    $('#directory-path').focus();
+    loadDirectoryPicker($('#directory-path').value);
+  }
+
+  function syncDirectoryPickerControls(picker) {
+    const input = $('#directory-path');
+    // На POSIX обратная косая черта может быть частью имени папки.
+    const slash = state.platform === 'win32' ? '\\' : '/';
+    const target = picker.serverId && picker.path ? picker.path + (picker.path.endsWith(slash) ? '' : slash) + picker.serverId : '';
+    const verified = !!picker.path && input.value === picker.path;
+    const unchanged = verified && !!target && target === picker.source;
+    const locked = !!picker.submitting;
+    $('#directory-pick').disabled = locked || picker.loading || !verified || unchanged;
+    $('#directory-close').disabled = locked;
+    $('#directory-cancel').disabled = locked;
+    $('#directory-go').disabled = locked;
+    $('#directory-up').disabled = locked || picker.loading || !picker.parent;
+    $('#directory-roots').disabled = locked || picker.loading || picker.atPlaces;
+    input.disabled = locked;
+    $('#directory-list').querySelectorAll('button').forEach((button) => { button.disabled = locked; });
+    const preview = !picker.loading && verified && target
+      ? (unchanged ? 'Сервер уже находится в этой папке.' : 'Новый путь: ' + target) : '';
+    if ($('#directory-target').textContent !== preview) $('#directory-target').textContent = preview;
+  }
+
+  async function loadDirectoryPicker(requested) {
+    const picker = state.directoryPicker;
+    if (!picker || picker.submitting) return;
+    const seq = ++picker.sequence;
+    const input = $('#directory-path');
+    const list = $('#directory-list');
+    const status = $('#directory-status');
+    const error = $('#directory-error');
+    const active = () => state.directoryPicker === picker && seq === picker.sequence;
+    input.value = requested;
+    picker.loading = true;
+    list.textContent = '';
+    list.setAttribute('aria-busy', 'true');
+    error.textContent = '';
+    status.textContent = 'Загрузка папок…';
+    syncDirectoryPickerControls(picker);
+    try {
+      const data = await API.localDirectories(requested);
+      if (!active()) return;
+      picker.path = data.path || null;
+      picker.parent = data.parent || null;
+      picker.atPlaces = !picker.path;
+      // Ответ не должен затирать текст, который уже набирают для следующего перехода.
+      if (input.value === requested) input.value = picker.path || '';
+      const folders = document.createDocumentFragment();
+      for (const entry of data.entries || []) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'mc-btn sm block';
+        const name = document.createElement('span');
+        name.textContent = entry.name;
+        row.appendChild(picon('folder'));
+        row.appendChild(name);
+        row.addEventListener('click', () => { input.focus(); loadDirectoryPicker(entry.path); });
+        folders.appendChild(row);
+      }
+      list.appendChild(folders);
+      status.textContent = list.childElementCount ? '' : 'В этой папке нет подпапок.';
+    } catch (e) {
+      if (!active()) return;
+      picker.path = null;
+      picker.parent = null;
+      picker.atPlaces = false;
+      status.textContent = '';
+      error.textContent = e.message;
+    } finally {
+      if (active()) {
+        picker.loading = false;
+        list.removeAttribute('aria-busy');
+        syncDirectoryPickerControls(picker);
+      }
+    }
+  }
+
+  function bindDirectoryPicker() {
+    const root = $('#directory-picker');
+    const input = $('#directory-path');
+    const navigate = (path) => { input.focus(); loadDirectoryPicker(path); };
+    $('#create-directory-browse').addEventListener('click', (e) => openDirectoryPicker(null, e.currentTarget));
+    $('#create-directory-reset').addEventListener('click', () => {
+      state.createDirectory = '';
+      updateCreateDirectoryField();
+      $('#create-directory-browse').focus();
+    });
+    $('#move-directory-browse').addEventListener('click', (e) => openDirectoryPicker(state.current, e.currentTarget));
+    $('#directory-search').addEventListener('submit', (e) => {
+      e.preventDefault();
+      navigate(input.value);
+    });
+    input.addEventListener('input', () => {
+      if (state.directoryPicker) syncDirectoryPickerControls(state.directoryPicker);
+    });
+    $('#directory-up').addEventListener('click', () => {
+      if (state.directoryPicker && state.directoryPicker.parent) navigate(state.directoryPicker.parent);
+    });
+    $('#directory-roots').addEventListener('click', () => navigate(''));
+    $('#directory-pick').addEventListener('click', confirmDirectoryPicker);
+    $('#directory-close').addEventListener('click', () => closeDirectoryPicker());
+    $('#directory-cancel').addEventListener('click', () => closeDirectoryPicker());
+    root.addEventListener('click', (e) => { if (e.target === root) closeDirectoryPicker(); });
+    root.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeDirectoryPicker();
+      } else if (e.key === 'Tab') {
+        const focusable = Array.from(root.querySelectorAll('button:not(:disabled), input:not(:disabled)'));
+        if (!focusable.length) { e.preventDefault(); return; }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    });
+  }
+
+  async function confirmDirectoryPicker() {
+    const picker = state.directoryPicker;
+    if (!picker || !localDirectoryAccess(picker.serverId ? state.current : null) || picker.submitting || $('#directory-pick').disabled) return;
+    if (!picker.serverId) {
+      state.createDirectory = picker.path;
+      updateCreateDirectoryField();
+      closeDirectoryPicker();
+      return;
+    }
+    const server = state.current;
+    if (!server || !isCurrentServerView(picker.serverId, 'info')) return;
+    const reason = moveBlockedReason(server);
+    if (reason) { $('#directory-error').textContent = reason; return; }
+    const id = server.id;
+    const status = $('#directory-status');
+    const error = $('#directory-error');
+    picker.submitting = true;
+    state.movePending.add(id);
+    status.textContent = 'Переношу файлы сервера. Это может занять несколько минут…';
+    status.tabIndex = -1;
+    status.focus();
+    error.textContent = '';
+    syncDirectoryPickerControls(picker);
+    renderServerHead();
+    try {
+      const updated = await API.moveServer(id, picker.path);
+      state.movePending.delete(id);
+      // Старый ответ опроса может ещё содержать исходный путь или статус переноса.
+      state.serversSeq = (state.serversSeq || 0) + 1;
+      const index = state.servers.findIndex((item) => item.id === id);
+      if (index >= 0) state.servers[index] = Object.assign({}, state.servers[index], updated);
+      if (isCurrentServerView(id)) {
+        state.serverRefreshRequest = null;
+        state.serverRefreshSeq = (state.serverRefreshSeq || 0) + 1;
+        state.current = Object.assign({}, state.current, updated);
+        renderServerHead();
+      } else if (state.screen === 'list') {
+        renderList();
+      }
+      if (state.directoryPicker === picker) {
+        picker.submitting = false;
+        closeDirectoryPicker();
+      }
+      showToast('Сервер «' + server.name + '» перенесён.', 'ok');
+      if (updated.moveWarning) showToast(updated.moveWarning);
+    } catch (e) {
+      if (state.directoryPicker === picker) {
+        status.textContent = '';
+        error.textContent = e.message;
+      } else {
+        showToast(e.message);
+      }
+    } finally {
+      state.movePending.delete(id);
+      if (state.directoryPicker === picker) {
+        picker.submitting = false;
+        syncDirectoryPickerControls(picker);
+        $('#directory-pick').focus();
+      }
+      if (isCurrentServerView(id)) {
+        renderServerHead();
+        refreshServer();
+      }
+    }
+  }
+
   async function copyText(value) {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -2043,6 +2307,7 @@
   async function toggleServerPower(serverId) {
     const server = currentServerById(serverId);
     if (!server) return;
+    if (isMoving(server)) { showToast('Дождитесь переноса файлов сервера.'); return; }
     if (isRestoring(server)) {
       showToast('Управление сервером недоступно во время восстановления бэкапа.');
       return;
@@ -2066,7 +2331,7 @@
     const server = currentServerById(serverId);
     if (!server) return;
     if (!can('settings.edit', server)) { showToast('Недостаточно прав для переименования сервера.'); return; }
-    if (isRestoring(server) || server.status === 'downloading') {
+    if (isRestoring(server) || isMoving(server) || server.status === 'downloading') {
       showToast('Дождитесь завершения текущей операции с сервером.');
       return;
     }
@@ -2107,7 +2372,7 @@
     root.innerHTML = '';
 
     const processAlive = ['starting', 'running', 'stopping'].includes(server.status);
-    const restoring = isRestoring(server);
+    const maintenance = isRestoring(server) || isMoving(server);
     const downloading = server.status === 'downloading';
     const addAction = (icon, text, className, disabled, title, action) => {
       const button = document.createElement('button');
@@ -2127,7 +2392,7 @@
     };
 
     const canPower = processAlive ? can('server.stop', server) : can('server.start', server);
-    const powerBlocked = restoring || downloading || server.status === 'orphaned' || server.status === 'stopping' ||
+    const powerBlocked = maintenance || downloading || server.status === 'orphaned' || server.status === 'stopping' ||
       (!processAlive && !server.jarReady);
     addAction(processAlive ? 'pause' : 'play', processAlive ? 'Остановить' : 'Запустить',
       processAlive ? '' : 'primary', !canPower || powerBlocked,
@@ -2135,12 +2400,12 @@
       () => toggleServerPower(server.id));
 
     const canRename = can('settings.edit', server);
-    addAction('edit', 'Переименовать', '', !canRename || restoring || downloading,
-      !canRename ? 'Недостаточно прав' : ((restoring || downloading) ? 'Дождитесь завершения текущей операции' : ''),
+    addAction('edit', 'Переименовать', '', !canRename || maintenance || downloading,
+      !canRename ? 'Недостаточно прав' : ((maintenance || downloading) ? 'Дождитесь завершения текущей операции' : ''),
       () => renameServer(server.id));
 
     const canDelete = can('server.delete', server);
-    const deleteBlocked = restoring || downloading || processAlive || server.status === 'orphaned';
+    const deleteBlocked = maintenance || downloading || processAlive || server.status === 'orphaned';
     addAction('trash', 'Удалить', 'danger', !canDelete || deleteBlocked,
       !canDelete ? 'Недостаточно прав' : (deleteBlocked ? 'Сначала остановите сервер и завершите текущие операции' : ''),
       () => deleteServer(server.id));
@@ -2232,14 +2497,14 @@
       const actions = document.createElement('div');
       actions.className = 'srv-card-actions';
       const processAlive = ['starting', 'running', 'stopping'].includes(server.status);
-      const restoring = isRestoring(server);
+      const maintenance = isRestoring(server) || isMoving(server);
       const power = document.createElement('button');
       power.className = 'mc-btn sm ' + (processAlive ? '' : 'primary');
       power.appendChild(picon(processAlive ? 'pause' : 'play'));
       power.appendChild(document.createTextNode(processAlive ? ' Остановить' : ' Запустить'));
       const canPower = processAlive ? can('server.stop', server) : can('server.start', server);
       power.classList.toggle('perm-hidden', !canPower);
-      power.disabled = restoring || (!processAlive && (!server.jarReady || server.status === 'downloading' || server.status === 'orphaned'));
+      power.disabled = maintenance || (!processAlive && (!server.jarReady || server.status === 'downloading' || server.status === 'orphaned'));
       power.addEventListener('click', async (event) => {
         event.stopPropagation();
         await toggleServerPower(server.id);
@@ -2294,6 +2559,7 @@
   }
 
   function statusText(server) {
+    if (isMoving(server)) return STATUS_LABEL.moving;
     if (server.status === 'downloading' && server.download) {
       if (server.download.phase === 'installing') return 'Установка ядра...';
       if (server.download.phase === 'downloading') {
@@ -2344,6 +2610,7 @@
 
   async function submitCreate(event) {
     event.preventDefault();
+    if (state.createSaving) return;
     const form = $('#create-form');
     const type = $('#core-select').value;
     const isCustom = type === 'custom';
@@ -2370,6 +2637,7 @@
       pvp: $('#toggle-pvp').classList.contains('on'),
       eulaAccepted: true,
     };
+    if (!isImport && localDirectoryAccess() && state.createDirectory) body.directory = state.createDirectory;
     if (isProxy) {
       body.backends = Array.from($('#backends-list').querySelectorAll('.mc-check.on'))
         .map((c) => c.dataset.id).filter(Boolean);
@@ -2388,7 +2656,9 @@
     }
     if (isCustom && !coreFile) { showToast('Выберите файл ядра (.jar)'); return; }
     if (!isCustom && !isImport && !body.version) { showToast('Выберите версию'); return; }
+    state.createSaving = true;
     $('#btn-create').disabled = true;
+    updateCreateDirectoryField();
     try {
       const created = await API.create(body);
       if (isCustom) {
@@ -2401,6 +2671,7 @@
         showToast('Сервер «' + created.name + '» создан, устанавливаю ядро...', 'ok');
       }
       form.reset();
+      state.createDirectory = '';
       $('#custom-core-file').value = '';
       $('#toggle-import').classList.remove('on');
       $('#import-path').value = '';
@@ -2413,7 +2684,9 @@
     } catch (e) {
       showToast(e.message);
     } finally {
+      state.createSaving = false;
       $('#btn-create').disabled = false;
+      updateCreateDirectoryField();
     }
   }
 
@@ -2432,6 +2705,7 @@
   }
 
   function resetServerScopedViews() {
+    closeDirectoryPicker(true);
     if (cancelPluginDeleteChoice) cancelPluginDeleteChoice();
     stopLogLive();
     stopBackupPolling();
@@ -2563,12 +2837,13 @@
   function renderServerHead() {
     const server = state.current;
     if (!server) return;
+    const moving = isMoving(server);
     $('#server-title').textContent = server.name;
     const headIcon = $('#server-head-icon');
     if (server.hasIcon) { headIcon.src = API.iconUrl(server.id, server.hasIcon); headIcon.classList.remove('hidden'); }
     else { headIcon.classList.add('hidden'); }
     const st = $('#server-status');
-    st.className = 'status-badge st-' + server.status;
+    st.className = 'status-badge st-' + (moving ? 'moving' : server.status);
     st.textContent = statusText(server);
     $('#server-addr').textContent = (CORE_NAMES[server.type] || server.type) + ' ' + verLabel(server) + ' · ' + formatAddress(bestHost(), server.port);
 
@@ -2597,34 +2872,36 @@
     const processAlive = status === 'starting' || status === 'running' || status === 'stopping';
     const orphaned = status === 'orphaned';
     const restoring = status === 'restoring';
+    const maintenance = restoring || moving;
     const restorationFinished = state.wasRestoring && !restoring;
     state.wasRestoring = restoring;
     const restoreNotice = $('#restore-notice');
     if (restoreNotice) restoreNotice.classList.toggle('hidden', !restoring);
+    $('#move-notice').classList.toggle('hidden', !moving);
     const consoleLock = $('#console-lock');
     if (consoleLock) consoleLock.classList.toggle('hidden', !restoring);
-    $('#btn-start').disabled = restoring || processAlive || orphaned || status === 'downloading' || !server.jarReady;
-    $('#btn-stop').disabled = restoring || !processAlive;
-    $('#btn-restart').disabled = restoring || orphaned || status === 'downloading' || !server.jarReady;
-    $('#btn-kill').disabled = restoring || !(processAlive || orphaned);
+    $('#btn-start').disabled = maintenance || processAlive || orphaned || status === 'downloading' || !server.jarReady;
+    $('#btn-stop').disabled = maintenance || !processAlive;
+    $('#btn-restart').disabled = maintenance || orphaned || status === 'downloading' || !server.jarReady;
+    $('#btn-kill').disabled = maintenance || !(processAlive || orphaned);
     $('#btn-redownload').classList.toggle(
       'hidden',
       !(status === 'no-jar' || (dl && dl.phase === 'error'))
     );
-    $('#btn-redownload').disabled = restoring;
+    $('#btn-redownload').disabled = maintenance;
     ['#core-redownload', '#core-upload-btn', '#btn-delete-server'].forEach((sel) => {
-      const el = $(sel); if (el) el.disabled = restoring;
+      const el = $(sel); if (el) el.disabled = maintenance;
     });
     const backupActiveNow = backupActive(server.id, server);
-    const backupButton = $('#bk-create-btn'); if (backupButton) backupButton.disabled = restoring || backupActiveNow;
-    const backupLabel = $('#bk-label'); if (backupLabel) backupLabel.disabled = restoring || backupActiveNow;
+    const backupButton = $('#bk-create-btn'); if (backupButton) backupButton.disabled = maintenance || backupActiveNow;
+    const backupLabel = $('#bk-label'); if (backupLabel) backupLabel.disabled = maintenance || backupActiveNow;
     const canRestoreBackup = ['stopped', 'no-jar', 'error'].includes(status);
-    $$('#bk-list .mc-btn.accent').forEach((el) => { el.disabled = restoring || !canRestoreBackup; });
-    $$('#bk-list .mc-btn.danger').forEach((el) => { el.disabled = restoring; });
-    const cmd = $('#command-input'); if (cmd) cmd.disabled = restoring || !can('console.command');
-    const send = $('#btn-send'); if (send) send.disabled = restoring || !can('console.command');
-    const pop = $('#console-pop'); if (pop) pop.disabled = restoring || !can('console.view');
-    if (restoring) hideSuggest();
+    $$('#bk-list .mc-btn.accent').forEach((el) => { el.disabled = maintenance || !canRestoreBackup; });
+    $$('#bk-list .mc-btn.danger').forEach((el) => { el.disabled = maintenance; });
+    const cmd = $('#command-input'); if (cmd) cmd.disabled = maintenance || !can('console.command');
+    const send = $('#btn-send'); if (send) send.disabled = maintenance || !can('console.command');
+    const pop = $('#console-pop'); if (pop) pop.disabled = maintenance || !can('console.view');
+    if (maintenance) hideSuggest();
     if (restoring && state.sse) { state.sse.close(); state.sse = null; }
     const consoleEl = $('#console');
     if (consoleEl && restoring && consoleEl.dataset.restoring !== '1') {
@@ -2658,8 +2935,9 @@
 
   function renderInfo(server) {
     const grid = $('#info-grid');
+    const serverPath = serverBasePath(server);
     // Опрос не должен уничтожать выделение пути или адреса, пока его копируют.
-    if (state.infoRenderedId === server.id && grid.contains(document.activeElement)) return;
+    if (state.infoRenderedId === server.id && state.infoPath === serverPath && grid.contains(document.activeElement)) return;
     const running = server.status === 'running' || server.status === 'starting';
     const uptime = (running && server.startedAt) ? fmtDuration(Date.now() - server.startedAt) : '—';
     const createdDate = server.createdAt ? new Date(server.createdAt) : null;
@@ -2677,11 +2955,11 @@
       ['Система', platformName(state.platform)],
       ['Создан', createdText],
     ];
-    const serverPath = serverBasePath(server);
     const signature = JSON.stringify([server.id, rows, server.port, state.externalIp, state.lanIps, serverPath, state.remoteSession]);
     if (state.infoSignature === signature) return;
     state.infoSignature = signature;
     state.infoRenderedId = server.id;
+    state.infoPath = serverPath;
     grid.innerHTML = '';
     const addKey = (label) => {
       const kEl = document.createElement('div');
@@ -3835,6 +4113,7 @@
     const input = $('#command-input');
     let command = input.value.trim();
     if (!command || !state.currentId) return;
+    if (isMoving(state.current)) { showToast('Команды недоступны во время переноса сервера.'); return; }
     if (isRestoring(state.current)) { showToast('Команды недоступны во время восстановления бэкапа.'); return; }
     if (!can('console.command')) { showToast('Недостаточно прав для отправки команд.'); return; }
     if (command.startsWith('/')) command = command.slice(1);
@@ -5883,6 +6162,7 @@
       const consoleEl = $('#console');
       if (consoleEl) consoleEl.textContent = '';
     }
+    if (tab !== 'info') closeDirectoryPicker(true);
     state.currentTab = tab;
     if (state.currentId) {
       pushHash('#server=' + state.currentId + '/tab/' + tab);
@@ -6197,9 +6477,9 @@
     const root = $('#bk-progress');
     const button = $('#bk-create-btn');
     const labelInput = $('#bk-label');
-    const restoring = isRestoring(state.current);
-    if (button) button.disabled = active || restoring;
-    if (labelInput) labelInput.disabled = active || restoring;
+    const maintenance = isRestoring(state.current) || isMoving(state.current);
+    if (button) button.disabled = active || maintenance;
+    if (labelInput) labelInput.disabled = active || maintenance;
     if (!root) return active;
     root.classList.toggle('hidden', !active);
     if (!active) return false;
@@ -6367,6 +6647,7 @@
   async function createBackup() {
     if (!state.currentId) return;
     const serverId = state.currentId;
+    if (isMoving(state.current)) { showToast('Дождитесь переноса файлов сервера.'); return; }
     if (isRestoring(state.current)) { showToast('Дождитесь завершения восстановления бэкапа.'); return; }
     if (backupActive(serverId, state.current)) { showToast('Создание бэкапа уже выполняется.'); return; }
     const label = $('#bk-label').value.trim();
@@ -6393,6 +6674,7 @@
   async function restoreBackup(serverId, b) {
     const server = state.servers.find((item) => item.id === serverId) ||
       (state.currentId === serverId ? state.current : null) || {};
+    if (isMoving(server)) { showToast('Дождитесь переноса файлов сервера.'); return; }
     if (isRestoring(server)) { showToast('Восстановление уже выполняется.'); return; }
     if (!['stopped', 'no-jar', 'error'].includes(server.status)) {
       showToast('Сначала остановите сервер — восстановление только на остановленном.');
@@ -6428,6 +6710,7 @@
   async function deleteBackup(serverId, b) {
     const server = state.servers.find((item) => item.id === serverId) ||
       (state.currentId === serverId ? state.current : null);
+    if (isMoving(server)) { showToast('Дождитесь переноса файлов сервера.'); return; }
     if (isRestoring(server)) { showToast('Нельзя удалять бэкапы во время восстановления.'); return; }
     const ok = await confirmDialog('Удалить бэкап «' + b.name.replace(/\.tar\.gz$/, '') + '»? Это действие необратимо.',
       { title: 'Удаление бэкапа' });
@@ -6697,6 +6980,7 @@
         const el = document.getElementById(id); if (el) el.classList.add('hidden');
       }
     }
+    updateCreateDirectoryField();
     updateJavaInstallUI(); // нужная мажорная java зависит от ядра/версии
   }
 
@@ -7032,6 +7316,7 @@
   async function deleteServer(id) {
     const server = state.servers.find((s) => s.id === id) || state.current;
     if (!server) return;
+    if (isMoving(server)) { showToast('Нельзя удалить сервер во время переноса файлов.'); return; }
     if (isRestoring(server)) { showToast('Нельзя удалить сервер во время восстановления бэкапа.'); return; }
     const ok = await confirmDialog(
       server.inPlace
@@ -7083,6 +7368,7 @@
   // ---------- инициализация ----------
 
   function bind() {
+    bindDirectoryPicker();
     $('#statistics-refresh').addEventListener('click', () => loadStatistics(true));
     $('#statistics-period').addEventListener('change', () => {
       state.statisticsDays = Number($('#statistics-period').value);

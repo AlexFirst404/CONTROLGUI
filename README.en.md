@@ -45,6 +45,7 @@ CONTROLGUI creates and runs **real** Minecraft servers — Vanilla, Paper, Purpu
 - 🪟 **Remote panels** — connect to CONTROLGUI on other machines right from the app.
 - ⚙️ **Settings & updates** — dedicated application, interface, and remote-access tabs; releases are checked on GitHub, downloaded with progress, and verified with SHA-256.
 - ⌨️ **Headless / CLI mode** — install on a Linux VPS and manage it from a browser or the built-in terminal UI (TUI) over SSH.
+- 📁 **Server storage** — pick a drive and folder when creating a server, or move a stopped server from its Information tab.
 
 ---
 
@@ -148,11 +149,16 @@ node server.js          # open http://localhost:8400
 ```bash
 controlgui serve                    # run the panel in this terminal
 controlgui start | stop | status    # run it in the background
+controlgui server create --directory "/srv/minecraft" # create a server with the wizard
+controlgui server move <id> "/srv/minecraft"          # move a stopped server
+controlgui server info <id>          # show server details and its current folder
 controlgui remote user add <name>   # add a remote-access user
 controlgui remote enable            # start the HTTPS listener (port 8433)
 sudo controlgui service install     # systemd service with autostart
 controlgui tui                      # terminal UI (works over HTTPS too)
 ```
+
+`--directory` is optional. For creation and moves, select an existing writable parent folder on the machine running the panel. CONTROLGUI creates a subfolder named after the server ID. A move requires enough space for a full copy and keeps the server ID, backups, and statistics. On Windows, for example, use `--directory "D:\Minecraft Servers"`. In the UI, choose the folder during creation or change it in a stopped server's Information tab. These actions are available only to the local panel owner.
 
 The TUI shows your servers with status and CPU/RAM, supports start/stop/restart, and gives a live console with command input — right in an SSH session. Connect to a remote panel with `controlgui tui https://ip:8433` (the certificate fingerprint is pinned on first use and verified afterwards).
 

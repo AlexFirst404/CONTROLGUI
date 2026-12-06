@@ -291,6 +291,20 @@ textarea.fld { resize: vertical; line-height: 1.7; font-size: 14px; }
 .modal.browse-modal { max-width: 720px; }
 .browse-item { padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #2a2a2a; font-size: 14px; }
 .browse-item:hover { background: #2f2f2f; }
+.directory-field { grid-column: 1 / -1; min-width: 0; }
+.directory-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.directory-controls .fld { flex: 1 1 180px; min-width: 0; }
+.directory-controls .mc-btn { flex: 0 0 auto; }
+.directory-field .hint, .directory-info .hint { margin: 0; }
+.directory-picker-body { display: grid; gap: 10px; white-space: normal; }
+.directory-picker-body .hint, .directory-picker-body .err { margin: 0; overflow-wrap: anywhere; }
+.directory-picker-body .hint:empty, .directory-picker-body .err:empty { display: none; }
+.directory-picker-search { display: grid; gap: 6px; }
+.directory-list { display: grid; gap: 4px; max-height: min(320px, 42vh); overflow: auto; padding: 4px; }
+.directory-list:empty { display: none; }
+.directory-list .mc-btn { justify-content: flex-start; min-width: 0; text-align: left; }
+.directory-list .mc-btn span { min-width: 0; overflow-wrap: anywhere; }
+.directory-info { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 
 /* подсказка по объёму ОЗУ при создании сервера */
 .mem-hint { margin-top: 6px; }
@@ -369,7 +383,7 @@ textarea.fld { resize: vertical; line-height: 1.7; font-size: 14px; }
 /* ------------------------------------------------------- статусы ---------- */
 .status-badge { font-size: 13px; }
 .st-running { color: #7ed957; }
-.st-starting, .st-stopping, .st-restoring { color: #e0a72a; }
+.st-starting, .st-stopping, .st-restoring, .st-moving { color: #e0a72a; }
 .st-stopped { color: #9aa0a6; }
 .st-downloading { color: #6fb1e8; }
 .st-error, .st-no-jar { color: #ff7a6a; }
@@ -501,7 +515,7 @@ textarea.fld { resize: vertical; line-height: 1.7; font-size: 14px; }
 .settings-group { padding: 14px; }
 .settings-group .section-title { margin-bottom: 12px; }
 .settings-group-grid { align-items: start; }
-#restore-notice { margin: 0 0 14px; }
+#restore-notice, #move-notice { margin: 0 0 14px; }
 .plugin-delete-actions { flex-wrap: wrap; }
 .plugin-delete-actions .mc-btn { min-width: 160px; }
 
@@ -1289,6 +1303,7 @@ input[type=password]::-ms-clear { display: none; }
   body.server-pane-fit #screen-server > .server-head,
   body.server-pane-fit #screen-server > .progress-wrap,
   body.server-pane-fit #screen-server > #restore-notice,
+  body.server-pane-fit #screen-server > #move-notice,
   body.server-pane-fit #screen-server > .tabbar { flex: none; }
   body.server-pane-fit #tab-console:not(.hidden),
   body.server-pane-fit #tab-logs:not(.hidden) { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }

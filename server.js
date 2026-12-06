@@ -89,7 +89,11 @@ async function handleRequest(req, res) {
         const zp = path.join(serverDir(m[1]), 'resourcepack.zip');
         const stat = fs.statSync(zp);
         res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': stat.size });
-        fs.createReadStream(zp).pipe(res);
+        const stream = fs.createReadStream(zp);
+        // Перенос может переключить путь между stat и открытием потока.
+        stream.on('error', () => res.destroy());
+        res.on('close', () => stream.destroy());
+        stream.pipe(res);
         return;
       } catch (e) { /* нет файла — 404 ниже */ }
     }
@@ -143,6 +147,8 @@ async function handleRequest(req, res) {
       return sendJson(res, 403, { error: 'Запрос отклонён: чужой источник (cross-origin)' });
     }
     req.cgRemote = viaRemote; // для локально-only операций (quit, системный проводник)
+    // Явное разрешение HTTP из LAN не выдаёт доступ к выбору папок всего ПК.
+    req.cgLocal = !viaRemote && isLoopbackReq(req) && isLoopbackHost(req);
     if (viaRemote && remoteUser) {
       // ВАЖНО: права НЕ скоупим здесь по сырому пути — api.js резолвит целевой сервер
       // через new URL() (нормализует «..»), и разбор тут отдельным regex давал бы РАСХОЖДЕНИЕ

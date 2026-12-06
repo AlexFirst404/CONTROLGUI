@@ -52,6 +52,8 @@ window.API = (function () {
     servers: () => call('GET', '/api/servers'),
     server: (id) => call('GET', '/api/servers/' + id),
     create: (body) => call('POST', '/api/servers', body),
+    localDirectories: (path) => call('GET', '/api/local-directories' + (path ? '?path=' + encodeURIComponent(path) : '')),
+    moveServer: (id, directory) => call('POST', '/api/servers/' + id + '/move', { directory: directory }),
     remove: (id) => call('DELETE', '/api/servers/' + id),
     start: (id) => call('POST', '/api/servers/' + id + '/start'),
     stop: (id) => call('POST', '/api/servers/' + id + '/stop'),

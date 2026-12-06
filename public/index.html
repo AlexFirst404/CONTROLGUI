@@ -410,6 +410,38 @@
     </div>
   </div>
 
+  <!-- МОДАЛКА: ПАПКА ДЛЯ СОЗДАНИЯ ИЛИ ПЕРЕНОСА СЕРВЕРА -->
+  <div id="directory-picker" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="directory-title" aria-describedby="directory-explanation">
+    <div class="modal browse-modal">
+      <div class="modal-head">
+        <span id="directory-title">Выбор папки</span>
+        <button type="button" class="mc-btn sm sq" id="directory-close" aria-label="Закрыть"><i class="pi" data-ic="close"></i></button>
+      </div>
+      <div class="modal-body directory-picker-body">
+        <p class="hint" id="directory-explanation"></p>
+        <form class="directory-picker-search" id="directory-search" autocomplete="off">
+          <label class="mc-label" for="directory-path">Путь к папке</label>
+          <div class="directory-controls">
+            <input class="fld" id="directory-path" placeholder="Вставьте полный путь к папке" autocomplete="off" spellcheck="false">
+            <button type="submit" class="mc-btn sm" id="directory-go">Перейти</button>
+          </div>
+        </form>
+        <div class="directory-controls">
+          <button type="button" class="mc-btn sm" id="directory-up" disabled><i class="pi" data-ic="chevron-up"></i> Выше</button>
+          <button type="button" class="mc-btn sm" id="directory-roots" disabled><i class="pi" data-ic="folder"></i> Места</button>
+        </div>
+        <div class="directory-list" id="directory-list" aria-label="Доступные папки"></div>
+        <p class="hint" id="directory-target"></p>
+        <p class="hint" id="directory-status" role="status"></p>
+        <p class="err" id="directory-error" role="alert"></p>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="mc-btn primary" id="directory-pick" disabled><i class="pi" data-ic="check"></i> <span id="directory-pick-label">Выбрать папку</span></button>
+        <button type="button" class="mc-btn" id="directory-cancel">Отмена</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ЭКРАН: СПИСОК СЕРВЕРОВ -->
   <section id="screen-list" class="screen">
     <div class="home-hero">
@@ -497,6 +529,15 @@
         <label class="mc-label">MOTD (описание в списке)
           <input class="fld" name="motd" maxlength="59" placeholder="A Minecraft Server">
         </label>
+        <div class="mc-label directory-field hidden" id="create-directory-field">
+          <label for="create-directory-path">Куда сохранить сервер</label>
+          <div class="directory-controls">
+            <input class="fld" id="create-directory-path" readonly placeholder="Стандартная папка панели">
+            <button type="button" class="mc-btn sm" id="create-directory-browse"><i class="pi" data-ic="folder"></i> Обзор…</button>
+            <button type="button" class="mc-btn sm hidden" id="create-directory-reset">По умолчанию</button>
+          </div>
+          <span class="hint">В выбранной папке панель создаст отдельную подпапку для сервера.</span>
+        </div>
 
         <label class="mc-label" id="core-label">Ядро
           <select class="fld" id="core-select">
@@ -627,6 +668,10 @@
     <div class="java-alert hidden" id="restore-notice">
       <i class="pi" data-ic="save"></i>
       Восстанавливается бэкап. Консоль и конфликтующие действия временно недоступны.
+    </div>
+    <div class="java-alert hidden" id="move-notice" role="status">
+      <i class="pi" data-ic="folder"></i>
+      Перемещаются файлы сервера. Дождитесь завершения операции.
     </div>
 
     <nav class="mc-card tabbar">
@@ -1105,6 +1150,10 @@
       <div class="mc-card form-panel">
         <div class="section-title">Сервер</div>
         <div class="info-grid" id="info-grid"></div>
+        <div class="directory-info hidden" id="move-directory-field">
+          <button type="button" class="mc-btn sm" id="move-directory-browse" aria-describedby="move-directory-hint"><i class="pi" data-ic="folder"></i> Перенести сервер…</button>
+          <span class="hint" id="move-directory-hint"></span>
+        </div>
       </div>
     </div>
   </section>
